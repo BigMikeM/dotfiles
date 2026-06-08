@@ -13,4 +13,4 @@ applyTo: "scripts/**, bin/**, install, lib/**/*.zsh, home/.zsh*"
 - In functions, split `local` declaration and command substitution into separate lines.
 - Prefer existing helpers from `scripts/utils` (for example `_exists`, `info`, `warn`, `error`, `run_command`) instead of re-implementing logic.
 - Preserve idempotency and dry-run behavior for install/update/bootstrap flows.
-- Keep changes cross-distribution safe (Fedora, Ubuntu/Debian, Arch, WSL, Raspberry Pi).
+- Keep changes safe for CachyOS-only support and fish-first workflows.

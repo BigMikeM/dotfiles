@@ -26,13 +26,9 @@ return {
     filetypes = {
       -- see `:h vim.filetype.add` for usage
       extension = {
-        zsh = "sh",
         sh = "sh",
       },
-      filename = {
-        [".zshrc"] = "sh",
-        [".zshenv"] = "sh",
-      },
+      filename = {},
       pattern = {
         [".*/etc/foo/.*"] = "fooscript",
       },

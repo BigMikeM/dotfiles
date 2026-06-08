@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -e
+set -euo pipefail
 
 CONFIG="install.conf.yaml"
 DOTBOT_DIR="dotbot"
@@ -8,15 +8,157 @@ DOTBOT_DIR="dotbot"
 DOTBOT_BIN="bin/dotbot"
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+EXISTING_FILES_MODE="ask"
+RESOLVED_EXISTING_FILES_MODE=""
+BACKUP_ROOT="${HOME}/.dotfiles_backups/install_$(date +%Y%m%d_%H%M%S)"
+declare -a DOTBOT_ARGS=()
+
+usage() {
+	cat <<EOF
+Usage: $0 [OPTIONS] [DOTBOT_OPTIONS]
+
+Options:
+  --backup-existing     Backup existing files before linking
+  --overwrite-existing  Overwrite existing files (no backup)
+  -h, --help            Show this help message
+
+Any remaining arguments are passed directly to dotbot.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--backup-existing)
+		EXISTING_FILES_MODE="backup"
+		shift
+		;;
+	--overwrite-existing)
+		EXISTING_FILES_MODE="overwrite"
+		shift
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	*)
+		DOTBOT_ARGS+=("$1")
+		shift
+		;;
+	esac
+done
+
+resolve_existing_files_mode() {
+	if [[ -n "$RESOLVED_EXISTING_FILES_MODE" ]]; then
+		printf %s "$RESOLVED_EXISTING_FILES_MODE"
+		return 0
+	fi
+
+	case "$EXISTING_FILES_MODE" in
+	backup | overwrite)
+		RESOLVED_EXISTING_FILES_MODE="$EXISTING_FILES_MODE"
+		;;
+	ask)
+		if [[ -t 0 ]]; then
+			echo "Existing files were found. Choose how to proceed:"
+			echo "  [b] Backup existing files (recommended)"
+			echo "  [o] Overwrite existing files"
+			read -rp "Selection [b/o]: " selection
+			case "${selection,,}" in
+			o)
+				RESOLVED_EXISTING_FILES_MODE="overwrite"
+				;;
+			*)
+				RESOLVED_EXISTING_FILES_MODE="backup"
+				;;
+			esac
+		else
+			RESOLVED_EXISTING_FILES_MODE="backup"
+		fi
+		;;
+	esac
+
+	printf %s "$RESOLVED_EXISTING_FILES_MODE"
+}
+
+backup_existing_path() {
+	local target_path="$1"
+	local backup_path=""
+
+	if [[ "$target_path" == "$HOME"/* ]]; then
+		backup_path="$BACKUP_ROOT/${target_path#$HOME/}"
+	else
+		backup_path="$BACKUP_ROOT/absolute/${target_path#/}"
+	fi
+
+	mkdir -p "$(dirname "$backup_path")"
+	mv "$target_path" "$backup_path"
+	echo "Backed up $target_path -> $backup_path"
+}
+
+ensure_target_is_safe() {
+	local target_path="$1"
+	local source_path="$2"
+	local mode=""
+
+	if [[ ! -e "$target_path" && ! -L "$target_path" ]]; then
+		return 0
+	fi
+
+	if [[ -L "$target_path" ]]; then
+		local linked_to
+		linked_to="$(readlink -f "$target_path" 2>/dev/null || true)"
+		if [[ -n "$linked_to" && "$linked_to" == "$source_path" ]]; then
+			return 0
+		fi
+	fi
+
+	mode="$(resolve_existing_files_mode)"
+	if [[ "$mode" == "overwrite" ]]; then
+		echo "Overwriting existing path: $target_path"
+		return 0
+	fi
+
+	backup_existing_path "$target_path"
+}
+
+prepare_install_targets() {
+	local source_path=""
+	local target_path=""
+
+	for source_path in "$BASEDIR"/home/config/*; do
+		if [[ ! -e "$source_path" ]]; then
+			continue
+		fi
+		target_path="$HOME/.config/$(basename "$source_path")"
+		ensure_target_is_safe "$target_path" "$source_path"
+	done
+
+	for source_path in "$BASEDIR"/extras/*; do
+		if [[ ! -e "$source_path" ]]; then
+			continue
+		fi
+		target_path="$HOME/.local/share/$(basename "$source_path")"
+		ensure_target_is_safe "$target_path" "$source_path"
+	done
+
+	ensure_target_is_safe "$HOME/.gitconfig" "$BASEDIR/home/.gitconfig"
+	ensure_target_is_safe "$HOME/.gitlocal" "$BASEDIR/home/.gitlocal"
+
+	if [[ "$RESOLVED_EXISTING_FILES_MODE" == "backup" ]]; then
+		echo "Backup directory: $BACKUP_ROOT"
+	fi
+}
+
 cd "$BASEDIR"
 git -C "$DOTBOT_DIR" submodule sync --quiet --recursive
 git submodule update --init --recursive "$DOTBOT_DIR"
 
-"${BASEDIR}/${DOTBOT_DIR}/${DOTBOT_BIN}" -d "$BASEDIR" -c "$CONFIG" "${@}"
+prepare_install_targets
 
-# Source zshrc if zsh is the current shell and zshrc exists
-if [[ -n "$ZSH_VERSION" ]] && [[ -f "$HOME/.zshrc" ]]; then
-	echo "Sourcing ~/.zshrc to apply changes..."
-	source "$HOME/.zshrc"
-	echo "Shell configuration reloaded!"
+"${BASEDIR}/${DOTBOT_DIR}/${DOTBOT_BIN}" -d "$BASEDIR" -c "$CONFIG" "${DOTBOT_ARGS[@]}"
+
+# Fish config cannot be sourced from this bash process.
+# Prompt the user to reload fish manually in their interactive shell.
+if [[ -n "$FISH_VERSION" ]] && [[ -f "$HOME/.config/fish/config.fish" ]]; then
+	echo "Run 'exec fish' to reload fish configuration in your current terminal."
 fi

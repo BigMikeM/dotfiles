@@ -28,7 +28,7 @@ fi
 echo -e "${GREEN}✓ Copilot instructions file exists${NC}"
 
 # Extract last updated date from copilot instructions
-last_updated=$(grep "Last Updated:" "$COPILOT_INSTRUCTIONS" | sed 's/.*Last Updated:\*\* //' | sed 's/[[:space:]]*$//')
+last_updated=$(grep "Last Updated:" "$COPILOT_INSTRUCTIONS" | sed 's/.*Last Updated:[[:space:]]*//' | sed 's/[[:space:]]*$//')
 
 if [[ -z "$last_updated" ]]; then
 	echo -e "${YELLOW}⚠ Warning: Last Updated date not found in copilot instructions${NC}"
@@ -48,7 +48,7 @@ key_files=(
 	"scripts/update"
 	"scripts/utils"
 	"scripts/package_list"
-	"lib/alias.zsh"
+	"home/config/fish/config.fish"
 	"README.md"
 	"TODO.md"
 )

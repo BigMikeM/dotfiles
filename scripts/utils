@@ -14,29 +14,23 @@ _is_container() {
 	[[ -f /.dockerenv ]] || [[ -f /run/.containerenv ]] || grep -q container /proc/1/cgroup 2>/dev/null
 }
 
-# Check if running in WSL
-_is_wsl() {
-	[[ "$(uname -r)" == *WSL* ]] || [[ -n "${WSL_DISTRO_NAME:-}" ]]
-}
+# Check if running CachyOS
+_is_cachyos() {
+	if [[ -f /etc/os-release ]]; then
+		local id_lc=""
+		local id_like_lc=""
+		local name_lc=""
+		local pretty_lc=""
 
-# Check if running on Raspberry Pi
-_is_raspberry_pi() {
-	local arch
-	arch="$(_get_arch)"
+		source /etc/os-release
+		id_lc="${ID,,}"
+		id_like_lc="${ID_LIKE,,}"
+		name_lc="${NAME,,}"
+		pretty_lc="${PRETTY_NAME,,}"
 
-	# Check architecture (RPi uses ARM)
-	if [[ "$arch" != "arm64" && "$arch" != "armv7" ]]; then
-		return 1
-	fi
-
-	# Check for Raspberry Pi specific files/identifiers
-	if [[ -f /proc/device-tree/model ]]; then
-		grep -qi "raspberry pi" /proc/device-tree/model 2>/dev/null && return 0
-	fi
-
-	# Check for BCM SoC (Broadcom, used in Raspberry Pi)
-	if [[ -f /proc/cpuinfo ]]; then
-		grep -qi "bcm" /proc/cpuinfo 2>/dev/null && return 0
+		if [[ "$id_lc" == "cachyos" ]] || [[ "$id_like_lc" == *"cachyos"* ]] || [[ "$name_lc" == *"cachyos"* ]] || [[ "$pretty_lc" == *"cachyos"* ]]; then
+			return 0
+		fi
 	fi
 
 	return 1
@@ -92,22 +86,6 @@ info() {
 # Success reporter
 success() {
 	echo -e "${GREEN}${BOLD}${*}${NORMAL}"
-}
-
-# Detect Pop!_OS specifically (more robust than simple ID matching)
-_is_pop() {
-	if [[ -f /etc/os-release ]]; then
-		source /etc/os-release
-		local id_lc="${ID,,}"
-		local name_lc="${NAME,,}"
-		local pretty_lc="${PRETTY_NAME,,}"
-
-		# Common IDs/names for Pop!_OS
-		if [[ "$id_lc" == "pop" ]] || [[ "$id_lc" == "pop_os" ]] || [[ "$id_lc" == "pop-os" ]] || [[ "$name_lc" == *pop* ]] || [[ "$pretty_lc" == *pop* ]]; then
-			return 0
-		fi
-	fi
-	return 1
 }
 
 # Find the first matching Flatpak application id for a search term (uses local flatpak search)
@@ -178,44 +156,18 @@ on_error() {
 	exit "$exit_code"
 }
 
-# Enhanced package manager detection
+# CachyOS-only package manager detection
 find_package_manager() {
-	local manager=""
-	local distro
-	distro="$(_get_distro)"
-
-	# Try to detect based on available commands first
-	if _exists dnf; then
-		manager="rpm"
-	elif _exists yum && [[ ! -f /usr/bin/dnf ]]; then
-		manager="rpm" # Old RHEL/CentOS
-	elif _exists pacman; then
-		manager="arch"
-	elif _exists apt; then
-		manager="apt"
-		if _is_wsl; then
-			manager="apt-wsl"
-		fi
-	elif _exists apt-get; then
-		manager="apt"
-		if _is_wsl; then
-			manager="apt-wsl"
-		fi
-	elif _exists zypper; then
-		manager="suse"
-	elif _exists emerge; then
-		manager="gentoo"
-	elif _exists apk; then
-		manager="alpine"
+	if ! _exists pacman; then
+		on_error 1 "$LINENO" "This repository supports CachyOS only and requires pacman."
 	fi
 
-	if [[ -n "$manager" ]]; then
-		debug "Detected package manager: $manager"
-		printf %s "$manager"
-	else
-		warn "No supported package manager found for distribution: $distro"
-		on_error 1 "$LINENO" "Unable to continue without package manager."
+	if ! _is_cachyos; then
+		on_error 1 "$LINENO" "Unsupported distribution. This repository supports CachyOS only."
 	fi
+
+	debug "Detected package manager: arch (CachyOS)"
+	printf %s "arch"
 }
 
 # Get current shell
@@ -313,7 +265,7 @@ retry() {
 }
 
 # Export functions for use in other scripts
-export -f _exists _is_container _is_wsl _is_raspberry_pi _is_root _is_writable _is_readable _is_pop _flatpak_find_first
+export -f _exists _is_container _is_cachyos _is_root _is_writable _is_readable _flatpak_find_first
 export -f _get_distro _get_arch _current_shell _user_default_shell _has_sudo
 export -f info success error warn debug progress finish on_finish on_error
 export -f find_package_manager backup_file ensure_dir download_file retry

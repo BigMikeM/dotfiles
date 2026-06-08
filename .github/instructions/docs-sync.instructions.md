@@ -8,7 +8,7 @@ applyTo: "README.md, TODO.md, .github/copilot-instructions.md"
 - Treat every rule below as mandatory for matching files.
 - Keep docs aligned with current script behavior in scripts/bootstrap, scripts/update, and scripts/package_list.
 - When adding or changing flags, commands, or flows in scripts, update affected docs in the same change.
-- Keep distribution-specific notes accurate for Fedora, Ubuntu or Debian, Arch, WSL, Pop!_OS, and Raspberry Pi.
+- Keep platform and shell support notes accurate for CachyOS and fish.
 - Do not mark work as complete in TODO unless implementation already exists.
 - Prefer concise, copy-paste-safe command examples.
 - If a feature is optional, document both default behavior and opt-in flags.

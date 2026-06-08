@@ -1,12 +1,17 @@
 # TODO
 
-## Completed ✅
+## Completed
 
-- ✅ Fix continuing installation after rustup install - **COMPLETED**: Added proper cargo env sourcing and existence checks
-- ✅ Finish nvim appimage installation with method from page (/opt/nvim/nvim) - **COMPLETED**: Now installs to /opt/nvim/ with symlink to /usr/local/bin
-- ✅ Auto-source zshrc after installation - **COMPLETED**: Both install and bootstrap scripts now auto-reload shell config
-- ❌ rnvimr toggle shortcut - **REMOVED**: Not implementing, Ranger works well as standalone tool
+- Migrate active shell setup to fish in bootstrap flow
+- Add fish runtime configuration under home/config/fish
+- Archive legacy shell assets under home/legacy/zsh and lib/legacy/zsh
+- Remove active legacy shell linking from install.conf.yaml
+- Constrain distro detection to CachyOS in scripts/utils
+- Port common git/system/python convenience commands into fish aliases/functions
 
-## Future Ideas
+## Next
 
-Add any new enhancement ideas here as they come up!
+- Continue migrating selectively useful legacy shell helpers to fish-native functions as needed
+- Add fish completion files for any custom commands that need them
+- Run bootstrap and update dry-runs on a fresh CachyOS machine and capture any package gaps
+- Expand check-docs assertions for CachyOS + fish-only support wording
