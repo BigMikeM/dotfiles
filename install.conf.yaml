@@ -20,7 +20,8 @@
 - link:
     ~/.config/: home/config/*
     ~/.local/share/: extras/*
-    ~/: home/.*
+  ~/.gitconfig: home/.gitconfig
+  ~/.gitlocal: home/.gitlocal
 - shell:
     - description: Installing submodules
       command: git submodule update --init --recursive

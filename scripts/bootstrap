@@ -5,7 +5,6 @@
 # Enhanced with better error handling, CLI options, and progress tracking
 
 # Configuration
-SKIP_CONFIRMATION=false
 SKIP_GO=false
 SKIP_FNM=false
 SKIP_RUST=false
@@ -14,9 +13,9 @@ SKIP_ASTRONVIM=false
 DRY_RUN=false
 VERBOSE=false
 AUTO_YES=false
-
-# Raspberry Pi detection (set automatically, can be overridden)
-IS_RASPBERRY_PI=false
+EXISTING_FILES_MODE="ask"
+RESOLVED_EXISTING_FILES_MODE=""
+BACKUP_ROOT="${HOME}/.dotfiles_backups/bootstrap_$(date +%Y%m%d_%H%M%S)"
 
 # Progress tracking
 declare -a COMPLETED_TASKS=()
@@ -42,6 +41,9 @@ trap on_error ERR SIGTERM SIGINT
 source "${SCRIPTS}/utils"
 source "${SCRIPTS}/package_list"
 
+# Loaded from scripts/package_list
+declare -a arch_packages cargo_packages npm_packages uv_tools
+
 PACKAGE_MANAGER="$(find_package_manager)"
 
 usage() {
@@ -53,6 +55,8 @@ OPTIONS:
     -y, --yes           Skip all confirmation prompts (auto-yes)
     -d, --dry-run       Show what would be installed without executing
     -v, --verbose       Enable verbose output
+	--backup-existing   Backup existing files before replacing
+	--overwrite-existing Overwrite existing files (no backup)
     --skip-go           Skip Go installation
     --skip-fnm          Skip fnm/Node.js installation (also skips npm packages)
     --skip-rust         Skip Rust installation
@@ -88,6 +92,14 @@ while [[ $# -gt 0 ]]; do
 		;;
 	-v | --verbose)
 		VERBOSE=true
+		shift
+		;;
+	--backup-existing)
+		EXISTING_FILES_MODE="backup"
+		shift
+		;;
+	--overwrite-existing)
+		EXISTING_FILES_MODE="overwrite"
 		shift
 		;;
 	--skip-go)
@@ -135,6 +147,85 @@ run_command() {
 	fi
 
 	eval "$cmd"
+}
+
+resolve_existing_files_mode() {
+	if [[ -n "$RESOLVED_EXISTING_FILES_MODE" ]]; then
+		printf %s "$RESOLVED_EXISTING_FILES_MODE"
+		return 0
+	fi
+
+	case "$EXISTING_FILES_MODE" in
+	backup | overwrite)
+		RESOLVED_EXISTING_FILES_MODE="$EXISTING_FILES_MODE"
+		;;
+	ask)
+		if [[ "$AUTO_YES" == true || "$DRY_RUN" == true || ! -t 0 ]]; then
+			RESOLVED_EXISTING_FILES_MODE="backup"
+		else
+			echo "Existing files were found during bootstrap. Choose how to proceed:"
+			echo "  [b] Backup existing files (recommended)"
+			echo "  [o] Overwrite existing files"
+			read -rp "Selection [b/o]: " selection
+			case "${selection,,}" in
+			o)
+				RESOLVED_EXISTING_FILES_MODE="overwrite"
+				;;
+			*)
+				RESOLVED_EXISTING_FILES_MODE="backup"
+				;;
+			esac
+		fi
+		;;
+	esac
+
+	printf %s "$RESOLVED_EXISTING_FILES_MODE"
+}
+
+backup_or_replace_user_path() {
+	local path="$1"
+	local mode=""
+	local backup_path=""
+
+	if [[ ! -e "$path" && ! -L "$path" ]]; then
+		return 0
+	fi
+
+	mode="$(resolve_existing_files_mode)"
+	if [[ "$mode" == "overwrite" ]]; then
+		run_command "rm -rf '$path'"
+		return 0
+	fi
+
+	backup_path="$BACKUP_ROOT/user/${path#$HOME/}"
+	run_command "mkdir -p '$(dirname "$backup_path")'"
+	run_command "mv '$path' '$backup_path'"
+}
+
+backup_or_replace_root_path() {
+	local path="$1"
+	local mode=""
+	local backup_path=""
+
+	if [[ "$DRY_RUN" == false ]]; then
+		if ! sudo test -e "$path" -o -L "$path"; then
+			return 0
+		fi
+	else
+		if [[ ! -e "$path" && ! -L "$path" ]]; then
+			return 0
+		fi
+	fi
+
+	mode="$(resolve_existing_files_mode)"
+	if [[ "$mode" == "overwrite" ]]; then
+		run_command "sudo rm -rf '$path'"
+		return 0
+	fi
+
+	backup_path="$BACKUP_ROOT/system/${path#/}"
+	run_command "mkdir -p '$(dirname "$backup_path")'"
+	run_command "sudo mv '$path' '$backup_path'"
 }
 
 track_task() {
@@ -200,18 +291,6 @@ confirm_action() {
 }
 
 on_start() {
-	# Detect Raspberry Pi early
-	if _is_raspberry_pi; then
-		IS_RASPBERRY_PI=true
-		PACKAGE_MANAGER="rpi"
-		info "     |-|                                             |-|     "
-		info "     |-|      🥧 RASPBERRY PI DETECTED 🥧           |-|     "
-		info "     |-|                                             |-|     "
-		info "     |-|   Lightweight mode will be used to         |-|     "
-		info "     |-|   optimize for limited resources.          |-|     "
-		info "     |-|                                             |-|     "
-	fi
-
 	# Log distribution for debugging/clarity
 	local detected_distro
 	detected_distro="$(_get_distro)" || detected_distro="unknown"
@@ -284,6 +363,7 @@ install_go() {
 	run_command "curl -LO 'https://go.dev/dl/${latest_version}.linux-amd64.tar.gz'"
 
 	# Unpack the tarball
+	backup_or_replace_root_path "/usr/local/go"
 	run_command "sudo tar -C /usr/local -xzf '${latest_version}.linux-amd64.tar.gz'"
 
 	# Remove the downloaded tarball
@@ -358,17 +438,13 @@ install_rustup() {
 	fi
 
 	info "Installing Rustup"
-	if _exists paru; then
-		run_command "paru -S rustup"
-	else
-		run_command "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+	run_command "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
 
-		if [[ "$DRY_RUN" == false ]]; then
-			info "Installing latest stable version of Rust and Cargo."
-			# Source cargo env to make rustup/cargo available in current session
-			if [[ -f "$HOME/.cargo/env" ]]; then
-				source "$HOME/.cargo/env"
-			fi
+	if [[ "$DRY_RUN" == false ]]; then
+		info "Installing latest stable version of Rust and Cargo."
+		# Source cargo env to make rustup/cargo available in current session
+		if [[ -f "$HOME/.cargo/env" ]]; then
+			source "$HOME/.cargo/env"
 		fi
 	fi
 
@@ -407,22 +483,13 @@ install_uv() {
 
 cargo_install() {
 	info "Installing extras with Cargo."
-
-	# Use lightweight package set for Raspberry Pi
 	local packages_to_install
-	if [[ "$IS_RASPBERRY_PI" == true ]]; then
-		packages_to_install="${rpi_cargo_packages[*]}"
-		info "Using lightweight Cargo package set for Raspberry Pi."
-	else
-		packages_to_install="${cargo_packages[*]}"
-	fi
+	packages_to_install="${cargo_packages[*]}"
 
 	if [[ "$DRY_RUN" == false ]]; then
 		run_command "cargo install $packages_to_install"
-		run_command "sheldon lock --update"
 	else
 		info "[DRY RUN] Would install: $packages_to_install"
-		info "[DRY RUN] Would run: sheldon lock --update"
 	fi
 	return 0
 }
@@ -437,6 +504,10 @@ npm_install() {
 
 	# Check if npm is available (either via fnm or system)
 	if ! _exists npm; then
+		if [[ "$DRY_RUN" == true ]]; then
+			info "[DRY RUN] npm is not currently installed; npm packages would be installed after Node.js setup."
+			return 0
+		fi
 		warn "npm not found. Make sure Node.js is installed via fnm."
 		return 1
 	fi
@@ -549,188 +620,8 @@ uv_install() {
 	return 0
 }
 
-apt_install() {
-	run_command "sudo apt update"
-	run_command "sudo apt install -y ${apt_packages[*]}"
-}
-
-# Conservative Pop!_OS installer flow (prompts, does NOT change drivers without confirmation)
-pop_install() {
-	info "Detected Pop!_OS — running Pop-specific package flow."
-
-	# Install base APT packages first
-	run_command "sudo apt update"
-	run_command "sudo apt install -y ${apt_packages[*]}"
-
-	# Offer Pop-specific packages (system76 tools, themes)
-	if [[ ${#pop_packages[@]} -gt 0 ]]; then
-		if confirm_action "Install Pop!_OS integration packages (system76-power, pop-desktop)?" "n"; then
-			run_command "sudo apt install -y ${pop_packages[*]}"
-			success "Installed Pop!_OS integration packages."
-		else
-			info "Skipping Pop!_OS integration packages."
-		fi
-	fi
-
-	# Gaming support (Steam, 32-bit libs, Lutris, MangoHud, Gamemode)
-	if confirm_action "Would you like gaming support (Steam, 32-bit libs, Lutris, MangoHud, Gamemode)?" "n"; then
-		info "Enabling i386 architecture and installing core 32-bit compatibility libraries."
-		# Enable i386 multiarch (safe operation)
-		run_command "sudo dpkg --add-architecture i386 || true"
-		run_command "sudo apt update"
-
-		# Core packages for Steam and 32-bit OpenGL/Vulkan support - conservative default
-		local steam_pkgs=(steam-installer libgl1-mesa-dri:i386 libgl1-mesa-glx:i386 libc6:i386 libvulkan1 libvulkan1:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386)
-		if confirm_action "Install Steam and core 32-bit libraries (recommended for gaming)?" "n"; then
-			run_command "sudo apt install -y ${steam_pkgs[*]}"
-			success "Installed Steam and core 32-bit libraries."
-		else
-			info "Skipping Steam and core 32-bit libraries."
-		fi
-
-		# Optional gaming utilities
-		if confirm_action "Install optional gaming utilities: Lutris, gamemode, mangohud?" "n"; then
-			run_command "sudo apt install -y lutris gamemoded gamemode mangohud || sudo apt install -y lutris gamemode mangohud || true"
-			success "Attempted to install Lutris, gamemode, and MangoHud (availability depends on distro repos)."
-		else
-			info "Skipping optional gaming utilities."
-		fi
-
-		# Flatpak-based Steam (preferred for newer Steam/Proton)
-		if confirm_action "Install Steam from Flathub via Flatpak (recommended for newest Steam/Proton)?" "n"; then
-			# Ensure flatpak is installed
-			if ! _exists flatpak; then
-				info "Flatpak not found. Installing 'flatpak' package via apt."
-				run_command "sudo apt update"
-				run_command "sudo apt install -y flatpak"
-			fi
-
-			# Ensure Flathub remote exists
-			if ! flatpak remotes | grep -q flathub; then
-				info "Adding Flathub remote."
-				run_command "sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo"
-			fi
-
-			# Install Steam via Flatpak
-			info "Installing Steam from Flathub via Flatpak."
-			run_command "flatpak install -y flathub com.valvesoftware.Steam"
-			success "Installed Flatpak Steam."
-
-			# Offer to apply recommended Flatpak overrides for Steam (controllers, audio, Wayland/pipewire, network)
-			if confirm_action "Apply recommended Flatpak overrides to Steam for controller/VR/audio support (xdg-download, pipewire/pulseaudio, wayland, network, device access)?" "y"; then
-				info "Applying Flatpak overrides to Steam (user scope)."
-				# Conservative, common overrides that improve controller/audio/VR integration
-				run_command "flatpak override --user com.valvesoftware.Steam --filesystem=xdg-download"
-				run_command "flatpak override --user com.valvesoftware.Steam --socket=pipewire --socket=pulseaudio --socket=wayland"
-				run_command "flatpak override --user com.valvesoftware.Steam --share=network"
-				# Some users need broader device access for VR/controllers; prompt before applying
-				if confirm_action "Grant broader device access to Steam (may be required for some VR setups)?" "n"; then
-					run_command "flatpak override --user com.valvesoftware.Steam --device=all"
-					info "Applied device access override to Steam."
-				else
-					info "Skipped granting broader device access."
-				fi
-				success "Recommended Flatpak overrides applied (or skipped by choice)."
-			else
-				info "Skipped applying Flatpak overrides for Steam."
-			fi
-
-			# Offer to install Heroic and ProtonUp-Qt via Flatpak (searched by name)
-			if confirm_action "Install Heroic (game launcher) and ProtonUp-Qt (manage community Proton builds) via Flatpak?" "n"; then
-				# Heroic
-				local heroic_id
-				heroic_id="$(_flatpak_find_first heroic)"
-				if [[ -n "${heroic_id}" ]]; then
-					info "Found Heroic Flatpak: ${heroic_id}. Installing..."
-					run_command "flatpak install -y flathub ${heroic_id}"
-					if confirm_action "Apply common overrides to Heroic (xdg-download, pipewire/pulseaudio, wayland)?" "y"; then
-						run_command "flatpak override --user ${heroic_id} --filesystem=xdg-download"
-						run_command "flatpak override --user ${heroic_id} --socket=pipewire --socket=pulseaudio --socket=wayland"
-						success "Applied overrides to Heroic."
-					else
-						info "Skipped applying overrides to Heroic."
-					fi
-				else
-					warn "Heroic not found on Flathub via search; skipping."
-				fi
-
-				# ProtonUp-Qt
-				local pup_id
-				pup_id="$(_flatpak_find_first protonup)"
-				if [[ -n "${pup_id}" ]]; then
-					info "Found ProtonUp Flatpak: ${pup_id}. Installing..."
-					run_command "flatpak install -y flathub ${pup_id}"
-					success "Installed ProtonUp via Flatpak. Use it to install Proton GE as needed."
-				else
-					warn "ProtonUp not found on Flathub via search; skipping."
-				fi
-			fi
-
-			# Offer to install Heroic and ProtonUp-Qt via Flatpak (searched by name)
-			if confirm_action "Install Heroic (game launcher) and ProtonUp-Qt (manage community Proton builds) via Flatpak?" "n"; then
-				# Heroic
-				local heroic_id
-				heroic_id="$(_flatpak_find_first heroic)"
-				if [[ -n "${heroic_id}" ]]; then
-					info "Found Heroic Flatpak: ${heroic_id}. Installing..."
-					run_command "flatpak install -y flathub ${heroic_id}"
-					if confirm_action "Apply common overrides to Heroic (xdg-download, pipewire/pulseaudio, wayland)?" "y"; then
-						run_command "flatpak override --user ${heroic_id} --filesystem=xdg-download"
-						run_command "flatpak override --user ${heroic_id} --socket=pipewire --socket=pulseaudio --socket=wayland"
-						success "Applied overrides to Heroic."
-					else
-						info "Skipped applying overrides to Heroic."
-					fi
-				else
-					warn "Heroic not found on Flathub via search; skipping."
-				fi
-
-				# ProtonUp-Qt
-				local pup_id
-				pup_id="$(_flatpak_find_first protonup)"
-				if [[ -n "${pup_id}" ]]; then
-					info "Found ProtonUp Flatpak: ${pup_id}. Installing..."
-					run_command "flatpak install -y flathub ${pup_id}"
-					success "Installed ProtonUp via Flatpak. Use it to install Proton GE as needed."
-				else
-					warn "ProtonUp not found on Flathub via search; skipping."
-				fi
-			fi
-		else
-			info "Skipping Flatpak Steam installation."
-		fi
-	fi
-
-	# NVIDIA detection and prompt (no automatic driver changes)
-	if command -v lspci >/dev/null 2>&1 && lspci | grep -i -q nvidia; then
-		warn "NVIDIA GPU detected. Drivers may be required for optimal performance."
-		if confirm_action "Would you like guidance on installing NVIDIA drivers (no automatic driver changes will be performed)?" "n"; then
-			info "On Pop!_OS we recommend using the System76 drivers or the official NVIDIA drivers via apt or Pop's graphics driver options."
-			info "Please review and install drivers manually (or reply to this issue and I can automate an opt-in install)."
-		fi
-	fi
-
-	return 0
-}
-
-apt-wsl_install() {
-	run_command "sudo apt update"
-	run_command "sudo apt install -y ${wsl_packages[*]}"
-}
-
-rpm_install() {
-	# DNF 5 syntax: install packages and groups with @ prefix in single command
-	run_command "sudo dnf install --refresh -y ${rpm_packages[*]} ${rpm_groups[*]}"
-}
-
 arch_install() {
 	run_command "sudo pacman -Sy --needed --noconfirm ${arch_packages[*]}"
-}
-
-rpi_install() {
-	info "Installing minimal package set for Raspberry Pi."
-	run_command "sudo apt update"
-	run_command "sudo apt install -y ${rpi_packages[*]}"
 }
 
 install_astronvim() {
@@ -748,16 +639,16 @@ install_astronvim() {
 
 	# Back up existing Neovim configuration
 	if [[ -d $HOME/.config/nvim ]]; then
-		info "Backing up current NeoVim configuration to $HOME/.config/nvim.bak"
-		run_command "mv '$HOME/.config/nvim' '$HOME/.config/nvim.bak'"
+		info "Existing NeoVim config detected. Applying backup/overwrite preference."
+		backup_or_replace_user_path "$HOME/.config/nvim"
 	fi
 
 	# Clean existing NeoVim folders
 	if [[ -d $HOME/.local/share/nvim ]]; then
-		info "Backing up local NeoVim folders."
-		run_command "mv '$HOME/.local/share/nvim' '$HOME/.local/share/nvim.bak'"
-		run_command "mv '$HOME/.local/state/nvim' '$HOME/.local/state/nvim.bak'"
-		run_command "mv '$HOME/.cache/nvim' '$HOME/.cache/nvim.bak'"
+		info "Existing local NeoVim data detected. Applying backup/overwrite preference."
+		backup_or_replace_user_path "$HOME/.local/share/nvim"
+		backup_or_replace_user_path "$HOME/.local/state/nvim"
+		backup_or_replace_user_path "$HOME/.cache/nvim"
 	fi
 
 	run_command "git clone --depth 1 https://github.com/AstroNvim/template '$HOME/.config/nvim'"
@@ -771,15 +662,7 @@ install_astronvim() {
 
 install_software() {
 	info "Installing software with system package manager."
-	local distro
-	distro="$(_get_distro)"
-	# Route Pop!_OS to the conservative Pop installer using robust detection
-	if _is_pop; then
-		info "Pop!_OS detected via _is_pop(); using Pop-specific installer."
-		pop_install
-	else
-		"${PACKAGE_MANAGER}"_install
-	fi
+	arch_install
 	return 0
 }
 
@@ -820,9 +703,11 @@ install_neovim() {
 	run_command "chmod +x /tmp/nvim.appimage"
 
 	# Move the AppImage to /opt/nvim/
+	backup_or_replace_root_path "$install_path"
 	run_command "sudo mv /tmp/nvim.appimage '$install_path'"
 
 	# Create symlink in /usr/local/bin for system-wide access
+	backup_or_replace_root_path "/usr/local/bin/nvim"
 	run_command "sudo ln -sf '$install_path' /usr/local/bin/nvim"
 
 	success "NeoVim AppImage installed successfully to $install_path"
@@ -830,22 +715,26 @@ install_neovim() {
 	return 0
 }
 
-set_zsh() {
+set_fish() {
 	local shell
-	if ! _exists zsh; then
-		warn "ZSH not found! Other shells are not currently supported"
+	if ! _exists fish; then
+		warn "Fish shell not found. Install fish before running bootstrap."
 		return 1
 	fi
 
 	shell="$(_user_default_shell)"
-	if [[ "${shell,,}" != "zsh" ]]; then
-		info "Default shell will be changed to ZSH."
+	if [[ "${shell,,}" != "fish" ]]; then
+		info "Default shell will be changed to fish."
 
-		if confirm_action "Are you sure you want to change the default shell to ZSH?" "y"; then
-			run_command "chsh -s '$(which zsh)'"
+		if confirm_action "Are you sure you want to change the default shell to fish?" "y"; then
+			run_command "chsh -s '$(which fish)'"
 		fi
 	else
-		info "ZSH is already the default shell."
+		info "Fish is already the default shell."
+	fi
+
+	if [[ "$DRY_RUN" == false && "$(resolve_existing_files_mode)" == "backup" ]]; then
+		info "Backups are stored under: $BACKUP_ROOT"
 	fi
 
 	return 0
@@ -861,25 +750,6 @@ install_external_required() {
 }
 
 install_external_optional() {
-	# Skip heavy optional components on Raspberry Pi
-	if [[ "$IS_RASPBERRY_PI" == true ]]; then
-		info "Skipping optional heavy components on Raspberry Pi (fnm, npm, Go, Neovim AppImage)."
-		info "AstroNvim installation is available if you have Neovim from system packages."
-
-		if [[ "$SKIP_ASTRONVIM" == false ]]; then
-			if _exists nvim; then
-				track_task "AstroNvim Installation" install_astronvim
-			else
-				info "Neovim not found - install via system package manager first for AstroNvim."
-			fi
-		fi
-
-		# Python CLI tools are lightweight enough for RPi
-		track_task "Python CLI Tools (uv)" uv_install
-		return 0
-	fi
-
-	# Standard installation for non-RPi systems
 	if [[ "$SKIP_NEOVIM" == false ]]; then
 		track_task "Neovim Installation" install_neovim
 	fi
@@ -910,23 +780,11 @@ on_finish() {
 	info "Bootstrap installation completed!"
 	info ""
 
-	# Auto-source zshrc if zsh is installed and this is a zsh session
-	if _exists zsh && [[ -n "${ZSH_VERSION:-}" ]] && [[ -f "$HOME/.zshrc" ]]; then
-		info "Reloading shell configuration..."
-		if [[ "$DRY_RUN" == false ]]; then
-			source "$HOME/.zshrc"
-			success "Shell configuration reloaded!"
-		else
-			info "[DRY RUN] Would reload shell configuration"
-		fi
-		info ""
-	fi
-
 	info "Next steps:"
-	info "1. If not using zsh: Restart your terminal or run 'exec zsh'"
+	info "1. Restart your terminal or run 'exec fish'"
 	info "2. If fnm was installed, run 'node --version' to verify"
 	info "3. If AstroNvim was installed, run 'nvim' to complete setup"
-	info "4. Customize your configuration in ~/.zshlocal"
+	info "4. Customize your fish config in ~/.config/fish/config.fish"
 	info ""
 	success "Happy coding! 🚀"
 }
@@ -935,7 +793,7 @@ main() {
 	on_start
 	track_task "System Packages" install_software
 	install_external
-	track_task "Shell Setup" set_zsh
+	track_task "Shell Setup" set_fish
 	show_summary
 	on_finish
 }

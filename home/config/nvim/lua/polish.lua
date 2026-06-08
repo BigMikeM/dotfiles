@@ -96,12 +96,7 @@ else
   -- Set up custom filetypes
   -- vim.filetype.add {
   --   extension = {
-  --     zsh = "sh",
   --     sh = "sh",
-  --   },
-  --   filename = {
-  --     [".zshrc"] = "sh",
-  --     [".zshenv"] = "sh",
   --   },
   -- }
 end
